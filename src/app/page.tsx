@@ -21,6 +21,7 @@ import ParagraphPair from "@/components/reader/ParagraphPair";
 import AudioPlayer from "@/components/reader/AudioPlayer";
 import DictionaryDrawer from "@/components/reader/DictionaryDrawer";
 import ExportModal from "@/components/reader/ExportModal";
+import { compressCoverDataUrl, extractCoverFromEpubFile } from "@/utils/coverImage";
 
 // ── Ebook text cleanup utilities ──
 const cleanEbookText = (text: string): string => {
@@ -219,11 +220,12 @@ export default function Home() {
   const handleOpenSavedBook = async (id: string) => {
     const book = await getBook(id);
     if (!book) return;
+    const safeCover = book.cover ? await compressCoverDataUrl(book.cover) : null;
     setBookId(book.id);
     setChunks(book.chunks);
     setTitle(book.title);
     setAuthor(book.author);
-    setCover(book.cover);
+    setCover(safeCover);
     setTargetLang(book.targetLang);
     setSourceLang(book.sourceLang || "en");
   };
@@ -239,17 +241,29 @@ export default function Home() {
     try {
       const res = await fetch("/api/upload", { method: "POST", body: formData });
       if (!res.ok) {
-        const error = await res.json();
-        throw new Error(error.error || "Upload failed");
+        const errorText = await res.text();
+        let msg = `Upload failed (${res.status})`;
+        try {
+          msg = JSON.parse(errorText).error || msg;
+        } catch {}
+        throw new Error(msg);
       }
 
       const data = await res.json();
       const parsedTitle = data.title || file.name.replace(/\.[^/.]+$/, "");
       const parsedAuthor = data.author || "Unknown Author";
       const parsedSourceLang = data.sourceLang || "en";
+
+      let finalCover: string | null = null;
+      if (data.cover) {
+        finalCover = await compressCoverDataUrl(data.cover);
+      } else if (data.coverTooLarge && file.name.toLowerCase().endsWith(".epub")) {
+        finalCover = await extractCoverFromEpubFile(file);
+      }
+
       setTitle(parsedTitle);
       setAuthor(parsedAuthor);
-      setCover(data.cover || null);
+      setCover(finalCover);
       setSourceLang(parsedSourceLang);
       const newBookId = Date.now().toString();
       setBookId(newBookId);
@@ -275,8 +289,8 @@ export default function Home() {
         title: parsedTitle,
         author: parsedAuthor,
       });
-    } catch (err: any) {
-      alert(err.message);
+    } catch (err: unknown) {
+      alert(err instanceof Error ? err.message : "Upload failed");
       setIsUploading(false);
     }
   };
@@ -296,20 +310,43 @@ export default function Home() {
       (settings.layout === "translated_only" ? "translated_only" : "interlinear");
 
     try {
-      const res = await fetch("/api/export", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          title: finalTitle,
-          author: finalAuthor,
-          cover,
-          chunks,
-          targetLang,
-          sourceLang: finalSourceLang,
-          exportMode: finalMode,
-        }),
-      });
-      if (!res.ok) throw new Error("Export failed");
+      const compactCover = cover ? await compressCoverDataUrl(cover) : null;
+      if (compactCover && compactCover !== cover) {
+        setCover(compactCover);
+      }
+
+      const postExport = async (coverPayload: string | null) =>
+        fetch("/api/export", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            title: finalTitle,
+            author: finalAuthor,
+            cover: coverPayload,
+            chunks,
+            targetLang,
+            sourceLang: finalSourceLang,
+            exportMode: finalMode,
+          }),
+        });
+
+      let res = await postExport(compactCover);
+      if (res.status === 413 && compactCover) {
+        // Retry without cover if serverless body limit is still exceeded
+        res = await postExport(null);
+      }
+
+      if (!res.ok) {
+        const errText = await res.text();
+        let errMsg = `Export failed (HTTP ${res.status})`;
+        try {
+          errMsg = JSON.parse(errText).error || errMsg;
+        } catch {
+          if (errText && errText.length < 200) errMsg = errText;
+        }
+        throw new Error(errMsg);
+      }
+
       const blob = await res.blob();
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement("a");
@@ -321,8 +358,8 @@ export default function Home() {
       a.remove();
       window.URL.revokeObjectURL(url);
       setShowExportModal(false);
-    } catch (err: any) {
-      alert("Export failed: " + err.message);
+    } catch (err: unknown) {
+      alert("Export failed: " + (err instanceof Error ? err.message : String(err)));
     } finally {
       setIsExporting(false);
     }

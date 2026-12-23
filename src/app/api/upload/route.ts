@@ -6,6 +6,7 @@ import JSZip from "jszip";
 // Extract cover and metadata from EPUB zip
 async function extractEpubMetadata(bytes: Uint8Array): Promise<{
   coverDataUrl: string | null;
+  coverTooLarge: boolean;
   bookTitle: string | null;
   bookAuthor: string | null;
   bookLang: string | null;
@@ -75,38 +76,48 @@ async function extractEpubMetadata(bytes: Uint8Array): Promise<{
     }
 
     let coverDataUrl: string | null = null;
+    let coverTooLarge = false;
+    const MAX_INLINE_COVER_BYTES = 2 * 1024 * 1024;
 
     if (coverHref) {
       const resolved = (opfDir + decodeURIComponent(coverHref)).replace(/\/\.\//g, "/");
       const file = zip.file(resolved) || zip.file(decodeURIComponent(coverHref));
       if (file) {
         const buffer = await file.async("nodebuffer");
-        const ext = resolved.split(".").pop()?.toLowerCase();
-        const mime = ext === "png" ? "image/png" : "image/jpeg";
-        coverDataUrl = `data:${mime};base64,${buffer.toString("base64")}`;
+        if (buffer.length > MAX_INLINE_COVER_BYTES) {
+          coverTooLarge = true;
+        } else {
+          const ext = resolved.split(".").pop()?.toLowerCase();
+          const mime = ext === "png" ? "image/png" : "image/jpeg";
+          coverDataUrl = `data:${mime};base64,${buffer.toString("base64")}`;
+        }
       }
     }
 
     // Fallback: search for any image with "cover" in its filename
-    if (!coverDataUrl) {
+    if (!coverDataUrl && !coverTooLarge) {
       for (const filename of Object.keys(zip.files)) {
         if (filename.match(/cover[s]?\.(jpg|jpeg|png|webp)$/i) && !zip.files[filename].dir) {
           const file = zip.file(filename);
           if (file) {
             const buffer = await file.async("nodebuffer");
-            const ext = filename.split(".").pop()?.toLowerCase();
-            const mime = ext === "png" ? "image/png" : "image/jpeg";
-            coverDataUrl = `data:${mime};base64,${buffer.toString("base64")}`;
+            if (buffer.length > MAX_INLINE_COVER_BYTES) {
+              coverTooLarge = true;
+            } else {
+              const ext = filename.split(".").pop()?.toLowerCase();
+              const mime = ext === "png" ? "image/png" : "image/jpeg";
+              coverDataUrl = `data:${mime};base64,${buffer.toString("base64")}`;
+            }
             break;
           }
         }
       }
     }
 
-    return { coverDataUrl, bookTitle, bookAuthor, bookLang };
+    return { coverDataUrl, coverTooLarge, bookTitle, bookAuthor, bookLang };
   } catch (err) {
     console.warn("Could not extract EPUB metadata:", err);
-    return { coverDataUrl: null, bookTitle: null, bookAuthor: null, bookLang: null };
+    return { coverDataUrl: null, coverTooLarge: false, bookTitle: null, bookAuthor: null, bookLang: null };
   }
 }
 
@@ -154,6 +165,8 @@ function cleanRawEbookMarkdown(text: string): string {
     .replace(/<style[\s\S]*?<\/style>/gi, "")
     .replace(/<script[\s\S]*?<\/script>/gi, "")
     .replace(/\s*(xmlns(:[a-z0-9]+)?|xml:lang|epub:type)=["'][^"']*["']/gi, "")
+    .replace(/<a\b[^>]*>([\s\S]*?)<\/a>/gi, "$1")
+    .replace(/<br\s*\/?>/gi, " ")
     .replace(/<\/?(html|head|body|div|span|section|article|nav|header|footer|aside)[^>]*>/gi, "")
     .trim();
 }
@@ -173,6 +186,7 @@ export async function POST(req: NextRequest) {
 
     let markdown = "";
     let cover: string | null = null;
+    let coverTooLarge = false;
     let detectedTitle: string | null = null;
     let detectedAuthor: string | null = null;
     let detectedLang: string | null = null;
@@ -183,6 +197,7 @@ export async function POST(req: NextRequest) {
       markdown = await epubToMarkdown(bytes);
       const meta = await extractEpubMetadata(bytes);
       cover = meta.coverDataUrl;
+      coverTooLarge = meta.coverTooLarge;
       detectedTitle = meta.bookTitle;
       detectedAuthor = meta.bookAuthor;
       detectedLang = meta.bookLang;
@@ -207,6 +222,7 @@ export async function POST(req: NextRequest) {
       title,
       author,
       cover,
+      coverTooLarge,
       sourceLang: detectedLang || "en",
       filename: file.name,
     });

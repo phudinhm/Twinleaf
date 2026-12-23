@@ -4,6 +4,8 @@ import { marked } from "marked";
 import JSZip from "jszip";
 import type { KindleExportMode } from "@/types";
 
+export const maxDuration = 60;
+
 interface Chunk {
   id?: number;
   original: string;
@@ -36,7 +38,7 @@ function normalizeBcp47(lang: string | undefined, fallback = "en"): string {
 
 function cleanXmlArtifacts(text: string): string {
   if (!text) return "";
-  return text
+  let s = text
     .replace(/<\?xml[^>]*\?>/gi, "")
     .replace(/<!DOCTYPE[^>]*>/gi, "")
     .replace(/<package[\s\S]*?<\/package>/gi, "")
@@ -47,7 +49,30 @@ function cleanXmlArtifacts(text: string): string {
     .replace(/<style[\s\S]*?<\/style>/gi, "")
     .replace(/<script[\s\S]*?<\/script>/gi, "")
     .replace(/\s*(xmlns(:[a-z0-9]+)?|xml:lang|epub:type)=["'][^"']*["']/gi, "")
+    .replace(/<a\b[^>]*>([\s\S]*?)<\/a>/gi, "$1")
+    .replace(/<br\s*\/?>/gi, " · ")
     .replace(/<\/?(html|head|body|div|span|section|article|nav|header|footer|aside)[^>]*>/gi, "")
+    // Strip broken internal EPUB markdown anchors like [Chapter 1](#anchor) -> Chapter 1
+    .replace(/\[([^\]]+)\]\(#[^)]*\)/g, "$1");
+
+  // Clean markdown tables into readable prose lines
+  if (s.includes("|") && /\|[\s:-]+\|/.test(s)) {
+    s = s
+      .split("\n")
+      .filter((line) => !/^\s*\|(?:\s*:?-+:?\s*\|)+\s*$/.test(line))
+      .map((line) =>
+        line
+          .replace(/^\s*\|\s*/, "")
+          .replace(/\s*\|\s*$/, "")
+          .split(/\s*\|\s*/)
+          .filter(Boolean)
+          .join(" — ")
+      )
+      .filter(Boolean)
+      .join(" | ");
+  }
+
+  return s
     .replace(
       /([.!?\u2026:;])([A-Z\u00C0-\u024F\u1EA0-\u1EF9\u201C\u0022\u0027\u2018])/gu,
       "$1 $2"
@@ -362,10 +387,23 @@ export async function POST(req: NextRequest) {
       try {
         const [header, b64] = cover.split(",");
         const mimeMatch = header.match(/data:([^;]+)/);
-        coverMime = mimeMatch ? mimeMatch[1] : "image/jpeg";
-        coverExt = coverMime.includes("png") ? "png" : "jpeg";
-        const imgBuffer = Buffer.from(b64, "base64");
-        coverFile = new File([imgBuffer], `cover.${coverExt}`, { type: coverMime });
+        const rawMime = (mimeMatch ? mimeMatch[1] : "image/jpeg").toLowerCase();
+        if (rawMime.includes("png")) {
+          coverMime = "image/png";
+          coverExt = "png";
+        } else if (rawMime.includes("webp")) {
+          coverMime = "image/webp";
+          coverExt = "webp";
+        } else {
+          coverMime = "image/jpeg";
+          coverExt = "jpeg";
+        }
+        if (b64) {
+          const imgBuffer = Buffer.from(b64, "base64");
+          if (imgBuffer.length > 0) {
+            coverFile = new File([imgBuffer], `cover.${coverExt}`, { type: coverMime });
+          }
+        }
       } catch (e) {
         console.warn("Could not process cover for export:", e);
       }
