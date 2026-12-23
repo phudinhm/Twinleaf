@@ -4,7 +4,7 @@ import { useState, useRef, useCallback, useMemo, useEffect } from "react";
 import { Leaf, ChevronUp, Download, Loader2, BookA } from "lucide-react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 
-import type { BookChunk } from "@/types";
+import type { BookChunk, KindleExportMode } from "@/types";
 import { useReaderSettings } from "@/hooks/useReaderSettings";
 import { useTranslator } from "@/hooks/useTranslator";
 import { useLibrary } from "@/hooks/useLibrary";
@@ -20,6 +20,7 @@ import SearchBar from "@/components/reader/SearchBar";
 import ParagraphPair from "@/components/reader/ParagraphPair";
 import AudioPlayer from "@/components/reader/AudioPlayer";
 import DictionaryDrawer from "@/components/reader/DictionaryDrawer";
+import ExportModal from "@/components/reader/ExportModal";
 
 // ── Ebook text cleanup utilities ──
 const cleanEbookText = (text: string): string => {
@@ -53,8 +54,15 @@ const cleanEbookText = (text: string): string => {
   return s.trim();
 };
 
+const isSceneBreakText = (text: string): boolean => {
+  return /^(?:\*\s*\*\s*\*|-\s*-\s*-|_\s*_\s_|~{3,}|\*{3,}|-{3,}|_{3,}|•\s*•\s*•)$/.test(
+    text.trim()
+  );
+};
+
 const isJunkChunk = (text: string): boolean => {
   if (!text || text.length === 0) return true;
+  if (isSceneBreakText(text)) return false;
   if (text.match(/^[a-z0-9_#.-]+\s*\{[^}]*\}/i)) return true;
   if (text.match(/^@(page|namespace|font-face)/i)) return true;
   if (text.match(/^(xmlns|epub:|xml:)/i)) return true;
@@ -66,7 +74,8 @@ export default function Home() {
   // ── Core state ──
   const [file, setFile] = useState<File | null>(null);
   const [targetLang, setTargetLang] = useState("vi");
-  const [engine, setEngine] = useState("qwen");
+  const [sourceLang, setSourceLang] = useState("en");
+  const [engine, setEngine] = useState("auto-free");
   const [isUploading, setIsUploading] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
   const [title, setTitle] = useState("");
@@ -79,6 +88,7 @@ export default function Home() {
   const [showSettings, setShowSettings] = useState(false);
   const [showToc, setShowToc] = useState(false);
   const [showSearch, setShowSearch] = useState(false);
+  const [showExportModal, setShowExportModal] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [currentMatchIndex, setCurrentMatchIndex] = useState(0);
   const [activeChunkId, setActiveChunkId] = useState<number | null>(null);
@@ -144,11 +154,12 @@ export default function Home() {
         author,
         cover,
         targetLang,
+        sourceLang,
         lastReadAt: Date.now(),
         chunks,
       });
     }
-  }, [isTranslating, chunks, title, author, cover, targetLang, bookId, saveBook]);
+  }, [isTranslating, chunks, title, author, cover, targetLang, sourceLang, bookId, saveBook]);
 
   // ── Search match IDs ──
   const searchMatchIds = useMemo(() => {
@@ -214,6 +225,7 @@ export default function Home() {
     setAuthor(book.author);
     setCover(book.cover);
     setTargetLang(book.targetLang);
+    setSourceLang(book.sourceLang || "en");
   };
 
   const handleUploadAndParse = async () => {
@@ -233,9 +245,12 @@ export default function Home() {
 
       const data = await res.json();
       const parsedTitle = data.title || file.name.replace(/\.[^/.]+$/, "");
+      const parsedAuthor = data.author || "Unknown Author";
+      const parsedSourceLang = data.sourceLang || "en";
       setTitle(parsedTitle);
-      setAuthor(data.author || "Unknown Author");
+      setAuthor(parsedAuthor);
       setCover(data.cover || null);
+      setSourceLang(parsedSourceLang);
       const newBookId = Date.now().toString();
       setBookId(newBookId);
 
@@ -256,25 +271,42 @@ export default function Home() {
 
       setChunks(initialChunks);
       setIsUploading(false);
-      translateChunks(initialChunks, targetLang, engine, setChunks);
+      translateChunks(initialChunks, targetLang, engine, setChunks, {
+        title: parsedTitle,
+        author: parsedAuthor,
+      });
     } catch (err: any) {
       alert(err.message);
       setIsUploading(false);
     }
   };
 
-  const handleExport = async () => {
+  const handleExport = async (exportOpts?: {
+    title: string;
+    author: string;
+    sourceLang: string;
+    exportMode: KindleExportMode;
+  }) => {
     setIsExporting(true);
+    const finalTitle = exportOpts?.title || title || "Translated Book";
+    const finalAuthor = exportOpts?.author || author || "Twinleaf Translator";
+    const finalSourceLang = exportOpts?.sourceLang || sourceLang || "en";
+    const finalMode: KindleExportMode =
+      exportOpts?.exportMode ||
+      (settings.layout === "translated_only" ? "translated_only" : "interlinear");
+
     try {
       const res = await fetch("/api/export", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          title: title || "Translated Book",
-          author: author || "Twinleaf Translator",
+          title: finalTitle,
+          author: finalAuthor,
           cover,
           chunks,
           targetLang,
+          sourceLang: finalSourceLang,
+          exportMode: finalMode,
         }),
       });
       if (!res.ok) throw new Error("Export failed");
@@ -282,11 +314,13 @@ export default function Home() {
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `${title || "book"}-${targetLang}.epub`;
+      const suffix = finalMode === "translated_only" ? `-${targetLang}` : `-${targetLang}-bilingual`;
+      a.download = `${finalTitle}${suffix}.epub`;
       document.body.appendChild(a);
       a.click();
       a.remove();
       window.URL.revokeObjectURL(url);
+      setShowExportModal(false);
     } catch (err: any) {
       alert("Export failed: " + err.message);
     } finally {
@@ -301,7 +335,9 @@ export default function Home() {
     setTitle("");
     setAuthor("");
     setCover(null);
+    setSourceLang("en");
     setShowSearch(false);
+    setShowExportModal(false);
     setSearchQuery("");
     setDictQuery(null);
   }, [tts]);
@@ -411,7 +447,7 @@ export default function Home() {
           onToggleTOC={() => setShowToc(!showToc)}
           onToggleSearch={() => { setShowSearch(!showSearch); if (showSearch) setSearchQuery(""); }}
           onToggleSettings={() => setShowSettings(!showSettings)}
-          onExport={handleExport}
+          onExport={() => setShowExportModal(true)}
         />
 
         {/* Search Bar */}
@@ -569,7 +605,7 @@ export default function Home() {
               <span className="text-3xl">🍃</span>
               <p className="text-sm font-medium">Hết sách • Chúc bạn đọc sách vui vẻ</p>
               <button
-                onClick={handleExport}
+                onClick={() => setShowExportModal(true)}
                 disabled={isExporting}
                 className="mt-4 px-6 py-2.5 bg-stone-800 text-white rounded-xl text-xs font-semibold hover:bg-stone-900 transition shadow-sm inline-flex items-center gap-2"
               >
@@ -578,12 +614,25 @@ export default function Home() {
                 ) : (
                   <Download className="w-4 h-4" />
                 )}
-                <span>Xuất file EPUB (Kèm bìa gốc chuẩn Kindle)</span>
+                <span>Xuất file EPUB (Chuẩn Kindle E-Ink)</span>
               </button>
             </div>
           )}
         </article>
       </div>
+
+      {/* Kindle Export Modal */}
+      {showExportModal && (
+        <ExportModal
+          initialTitle={title}
+          initialAuthor={author}
+          initialSourceLang={sourceLang}
+          defaultMode={settings.layout === "translated_only" ? "translated_only" : "interlinear"}
+          isExporting={isExporting}
+          onExport={handleExport}
+          onClose={() => setShowExportModal(false)}
+        />
+      )}
 
       {/* Floating Audio Player */}
       <AudioPlayer tts={tts} />

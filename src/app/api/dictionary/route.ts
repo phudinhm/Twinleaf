@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { GoogleGenAI } from "@google/genai";
 
 export async function POST(req: Request) {
   try {
@@ -21,7 +22,11 @@ Nhiệm vụ của bạn:
 3. Giải thích ngắn gọn ngữ pháp (tại sao từ đó lại được chia như vậy trong câu).
 4. Trình bày dưới dạng Markdown dễ đọc, chia phần rõ ràng bằng heading (###).`;
 
-    if (language.toLowerCase() === "de" || language.toLowerCase() === "german" || language.toLowerCase() === "tiếng đức") {
+    if (
+      language.toLowerCase() === "de" ||
+      language.toLowerCase() === "german" ||
+      language.toLowerCase() === "tiếng đức"
+    ) {
       systemPrompt += `\nĐẶC BIỆT LƯU Ý VỚI TIẾNG ĐỨC:
 - Bắt buộc phải cung cấp giống (Artikel: der, die, das) nếu là danh từ.
 - Cung cấp dạng số nhiều (Plural) nếu là danh từ.
@@ -29,29 +34,22 @@ Nhiệm vụ của bạn:
 - Dịch toàn bộ câu ngữ cảnh sang tiếng Việt.`;
     }
 
-    const prompt = `${systemPrompt}\n\nTừ cần tra: "${word}"\nCâu ngữ cảnh: "${context}"\n\nHãy giải thích chi tiết.`;
-
-    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${geminiKey}`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
+    const ai = new GoogleGenAI({ apiKey: geminiKey });
+    const interaction = await ai.interactions.create({
+      model: "gemini-helium",
+      system_instruction: systemPrompt,
+      input: `Từ cần tra: "${word}"\nCâu ngữ cảnh: "${context}"\n\nHãy giải thích chi tiết.`,
+      store: false,
+      generation_config: {
+        thinking_level: "minimal",
       },
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: prompt }] }],
-      }),
     });
 
-    if (!res.ok) {
-      const err = await res.text();
-      throw new Error(`Gemini API Error: ${err}`);
-    }
-
-    const data = await res.json();
-    const explanation = data.candidates?.[0]?.content?.parts?.[0]?.text || "Không thể phân tích từ này.";
-
+    const explanation = interaction.output_text || "Không thể phân tích từ này.";
     return NextResponse.json({ explanation });
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("Dictionary API Error:", error);
-    return NextResponse.json({ error: error.message || "Failed to fetch dictionary" }, { status: 500 });
+    const message = error instanceof Error ? error.message : "Failed to fetch dictionary";
+    return NextResponse.json({ error: message }, { status: 500 });
   }
 }

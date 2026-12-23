@@ -8,6 +8,7 @@ async function extractEpubMetadata(bytes: Uint8Array): Promise<{
   coverDataUrl: string | null;
   bookTitle: string | null;
   bookAuthor: string | null;
+  bookLang: string | null;
 }> {
   try {
     const zip = await JSZip.loadAsync(bytes);
@@ -23,6 +24,7 @@ async function extractEpubMetadata(bytes: Uint8Array): Promise<{
 
     let bookTitle: string | null = null;
     let bookAuthor: string | null = null;
+    let bookLang: string | null = null;
     let coverHref: string | null = null;
     let opfDir = "";
 
@@ -43,6 +45,10 @@ async function extractEpubMetadata(bytes: Uint8Array): Promise<{
         // Extract author
         const authorMatch = opfXml.match(/<dc:creator[^>]*>([^<]+)<\/dc:creator>/i);
         if (authorMatch) bookAuthor = authorMatch[1].trim();
+
+        // Extract source language
+        const langMatch = opfXml.match(/<dc:language[^>]*>([^<]+)<\/dc:language>/i);
+        if (langMatch) bookLang = langMatch[1].trim().split(/[-_]/)[0].toLowerCase();
 
         // Find cover image (EPUB 3: properties="cover-image")
         const ep3Match =
@@ -97,10 +103,10 @@ async function extractEpubMetadata(bytes: Uint8Array): Promise<{
       }
     }
 
-    return { coverDataUrl, bookTitle, bookAuthor };
+    return { coverDataUrl, bookTitle, bookAuthor, bookLang };
   } catch (err) {
     console.warn("Could not extract EPUB metadata:", err);
-    return { coverDataUrl: null, bookTitle: null, bookAuthor: null };
+    return { coverDataUrl: null, bookTitle: null, bookAuthor: null, bookLang: null };
   }
 }
 
@@ -169,6 +175,7 @@ export async function POST(req: NextRequest) {
     let cover: string | null = null;
     let detectedTitle: string | null = null;
     let detectedAuthor: string | null = null;
+    let detectedLang: string | null = null;
 
     const filename = file.name.toLowerCase();
 
@@ -178,6 +185,7 @@ export async function POST(req: NextRequest) {
       cover = meta.coverDataUrl;
       detectedTitle = meta.bookTitle;
       detectedAuthor = meta.bookAuthor;
+      detectedLang = meta.bookLang;
     } else if (filename.endsWith(".mobi") || filename.endsWith(".azw") || filename.endsWith(".azw3")) {
       markdown = await mobiToMarkdown(bytes);
       cover = extractMobiCover(nodeBuf);
@@ -199,13 +207,12 @@ export async function POST(req: NextRequest) {
       title,
       author,
       cover,
+      sourceLang: detectedLang || "en",
       filename: file.name,
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("Upload error:", error);
-    return NextResponse.json(
-      { error: error.message || "Failed to process file" },
-      { status: 500 }
-    );
+    const message = error instanceof Error ? error.message : "Failed to process file";
+    return NextResponse.json({ error: message }, { status: 500 });
   }
 }
