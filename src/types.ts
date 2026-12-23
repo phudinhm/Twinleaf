@@ -1,5 +1,6 @@
 export type Theme = "sand" | "sepia" | "white" | "dark";
 export type LayoutMode = "interlinear" | "columns" | "translated_only" | "original_only";
+export type KindleExportMode = "interlinear" | "translated_first" | "translated_only";
 
 export interface BookChunk {
   id: number;
@@ -68,6 +69,7 @@ export interface SavedBook {
   author: string;
   cover: string | null;
   targetLang: string;
+  sourceLang?: string;
   lastReadAt: number;
   chunks: BookChunk[];
 }
